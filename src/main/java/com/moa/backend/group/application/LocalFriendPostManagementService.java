@@ -2,7 +2,9 @@ package com.moa.backend.group.application;
 
 import com.moa.backend.common.exception.BusinessException;
 import com.moa.backend.common.exception.ErrorCode;
-import com.moa.backend.group.infrastructure.storage.LocalFriendPostPhotoStorage;
+import com.moa.backend.common.storage.PostPhotoFile;
+import com.moa.backend.common.storage.PostPhotoLifecycle;
+import com.moa.backend.common.storage.StoredPhoto;
 import com.moa.backend.personalfeed.infrastructure.persistence.AppUserEntity;
 import com.moa.backend.personalfeed.infrastructure.persistence.AppUserJpaRepository;
 import com.moa.backend.personalfeed.infrastructure.persistence.CommentJpaRepository;
@@ -20,13 +22,10 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import org.springframework.core.io.Resource;
-import org.springframework.http.MediaType;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.multipart.MultipartFile;
 
 @Service
 @Profile("local")
@@ -41,7 +40,7 @@ public class LocalFriendPostManagementService {
     private final CommentJpaRepository commentJpaRepository;
     private final ReactionJpaRepository reactionJpaRepository;
     private final TagJpaRepository tagJpaRepository;
-    private final LocalFriendPostPhotoStorage localFriendPostPhotoStorage;
+    private final PostPhotoLifecycle postPhotoLifecycle;
 
     public LocalFriendPostManagementService(
             AppUserJpaRepository appUserJpaRepository,
@@ -52,7 +51,7 @@ public class LocalFriendPostManagementService {
             CommentJpaRepository commentJpaRepository,
             ReactionJpaRepository reactionJpaRepository,
             TagJpaRepository tagJpaRepository,
-            LocalFriendPostPhotoStorage localFriendPostPhotoStorage
+            PostPhotoLifecycle postPhotoLifecycle
     ) {
         this.appUserJpaRepository = appUserJpaRepository;
         this.friendGroupJpaRepository = friendGroupJpaRepository;
@@ -62,7 +61,7 @@ public class LocalFriendPostManagementService {
         this.commentJpaRepository = commentJpaRepository;
         this.reactionJpaRepository = reactionJpaRepository;
         this.tagJpaRepository = tagJpaRepository;
-        this.localFriendPostPhotoStorage = localFriendPostPhotoStorage;
+        this.postPhotoLifecycle = postPhotoLifecycle;
     }
 
     @Transactional
@@ -115,7 +114,7 @@ public class LocalFriendPostManagementService {
         postEmotionJpaRepository.deleteAll(post.getEmotions());
         postEmotionJpaRepository.flush();
         postJpaRepository.delete(post);
-        registerPhotoDeletion(storedFileName);
+        postPhotoLifecycle.deleteAfterCommit(storedFileName);
     }
 
     @Transactional
@@ -123,30 +122,28 @@ public class LocalFriendPostManagementService {
         PostEntity post = findOwnedFriendPost(userId, groupId, postId);
         String storedFileName = extractStoredFileName(groupId, postId, post.getPhotoUrl());
         post.updatePhotoUrl(null);
-        registerPhotoDeletion(storedFileName);
+        postPhotoLifecycle.deleteAfterCommit(storedFileName);
     }
 
     @Transactional
-    public FriendPostPhotoResult uploadFriendPostPhoto(Long userId, Long groupId, Long postId, org.springframework.web.multipart.MultipartFile photo) {
+    public FriendPostPhotoResult uploadFriendPostPhoto(Long userId, Long groupId, Long postId, MultipartFile photo) {
         PostEntity post = findOwnedFriendPost(userId, groupId, postId);
-        LocalFriendPostPhotoStorage.StoredPhoto storedPhoto = localFriendPostPhotoStorage.store(photo);
         String previousFileName = extractStoredFileName(groupId, postId, post.getPhotoUrl());
+        StoredPhoto storedPhoto = postPhotoLifecycle.replace(photo, previousFileName);
         String photoUrl = photoUrl(groupId, postId, storedPhoto.getFileName());
         post.updatePhotoUrl(photoUrl);
-        registerPhotoCleanup(storedPhoto.getFileName(), previousFileName);
         return new FriendPostPhotoResult(photoUrl);
     }
 
     @Transactional(readOnly = true)
-    public FriendPostPhotoFile loadFriendPostPhoto(Long userId, Long groupId, Long postId, String fileName) {
+    public PostPhotoFile loadFriendPostPhoto(Long userId, Long groupId, Long postId, String fileName) {
         ensureCurrentUserIsGroupMember(userId, groupId);
         PostEntity post = postJpaRepository.findFriendPostByIdAndGroupId(postId, groupId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.POST_NOT_FOUND));
         if (!photoUrl(groupId, postId, fileName).equals(post.getPhotoUrl())) {
             throw new BusinessException(ErrorCode.POST_NOT_FOUND);
         }
-        Resource resource = localFriendPostPhotoStorage.load(fileName);
-        return new FriendPostPhotoFile(resource, localFriendPostPhotoStorage.contentType(fileName));
+        return postPhotoLifecycle.load(fileName);
     }
 
     private PostEntity findOwnedFriendPost(Long userId, Long groupId, Long postId) {
@@ -162,41 +159,6 @@ public class LocalFriendPostManagementService {
     private void ensureCurrentUserIsGroupMember(Long userId, Long groupId) {
         if (!groupMemberJpaRepository.existsByGroupIdAndUserId(groupId, userId)) {
             throw new BusinessException(ErrorCode.GROUP_ACCESS_DENIED);
-        }
-    }
-
-    private void registerPhotoCleanup(String newFileName, String previousFileName) {
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCompletion(int status) {
-                if (status == STATUS_COMMITTED) {
-                    deleteQuietly(previousFileName);
-                    return;
-                }
-                deleteQuietly(newFileName);
-            }
-        });
-    }
-
-    private void registerPhotoDeletion(String fileName) {
-        if (fileName == null) {
-            return;
-        }
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                deleteQuietly(fileName);
-            }
-        });
-    }
-
-    private void deleteQuietly(String fileName) {
-        if (fileName == null) {
-            return;
-        }
-        try {
-            localFriendPostPhotoStorage.delete(fileName);
-        } catch (BusinessException ignored) {
         }
     }
 
@@ -237,23 +199,5 @@ public class LocalFriendPostManagementService {
             return null;
         }
         return photoUrl.trim();
-    }
-
-    public static class FriendPostPhotoFile {
-        private final Resource resource;
-        private final MediaType contentType;
-
-        public FriendPostPhotoFile(Resource resource, MediaType contentType) {
-            this.resource = resource;
-            this.contentType = contentType;
-        }
-
-        public Resource getResource() {
-            return resource;
-        }
-
-        public MediaType getContentType() {
-            return contentType;
-        }
     }
 }

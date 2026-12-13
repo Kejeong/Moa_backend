@@ -42,6 +42,18 @@ Supabase를 사용하는 경우 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`는 Supaba
 - Actuator: `GET http://localhost:8080/actuator/health`
 - Swagger UI: `http://localhost:8080/swagger-ui.html`
 
+### 사진 저장소
+
+사진은 게시물당 한 장이며 JPEG·PNG·WebP, 10MB 이하만 허용합니다. 저장 위치는 `PHOTO_STORAGE_TYPE`으로 고릅니다.
+
+- `disk`(기본값): 서버의 로컬 폴더(`moa.photo-storage.directory`, 기본 `java.io.tmpdir/moa-post-photos`)에 저장합니다. 개발용입니다.
+- `supabase`: Supabase Storage에 저장합니다. 대시보드의 **Storage**에서 **Private** 버킷을 만들고, `.env`에 `SUPABASE_URL`(프로젝트 URL), `SUPABASE_SERVICE_KEY`(Project Settings → API Keys의 service_role/secret 키), `SUPABASE_BUCKET`을 설정합니다. 이 키는 RLS를 우회하므로 서버 `.env`에서만 사용하고 프론트엔드나 Git에 넣지 않습니다.
+
+사진 조회는 항상 백엔드를 거치며 그룹 멤버(친구 기록) 또는 작성자(개인 기록)만 볼 수 있습니다.
+
+- 친구 기록: `POST|DELETE /api/v1/groups/{groupId}/posts/{postId}/photo`, `GET .../photo/{fileName}`
+- 개인 기록: `POST|DELETE /api/v1/personal-feed/posts/{postId}/photo`, `GET .../photo/{fileName}`
+
 ### 카카오 로그인 API
 
 앱은 카카오 SDK로 로그인한 뒤 받은 **카카오 액세스 토큰**을 `POST /api/v1/auth/kakao`의 JSON 본문에 `{"accessToken":"..."}` 형태로 보냅니다. 서버는 카카오의 [토큰 정보 조회와 사용자 정보 조회 API](https://developers.kakao.com/docs/ko/kakaologin/rest-api)를 호출해 토큰, 발급 앱 ID, 사용자 ID를 검증합니다. 카카오 개발자 콘솔의 숫자 **앱 ID**를 `KAKAO_APP_ID`로 설정해야 합니다. 이 값은 REST API 키와 다릅니다.
