@@ -2,6 +2,9 @@ package com.moa.backend.personalfeed.application;
 
 import com.moa.backend.common.exception.BusinessException;
 import com.moa.backend.common.exception.ErrorCode;
+import com.moa.backend.common.storage.PostPhotoFile;
+import com.moa.backend.common.storage.PostPhotoLifecycle;
+import com.moa.backend.common.storage.StoredPhoto;
 import com.moa.backend.personalfeed.infrastructure.persistence.AppUserEntity;
 import com.moa.backend.personalfeed.infrastructure.persistence.AppUserJpaRepository;
 import com.moa.backend.personalfeed.infrastructure.persistence.MainEmotionJpaRepository;
@@ -19,6 +22,7 @@ import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 @Service
 @Profile("local")
@@ -37,19 +41,22 @@ public class LocalPersonalPostManagementService {
     private final PostEmotionJpaRepository postEmotionJpaRepository;
     private final MainEmotionJpaRepository mainEmotionJpaRepository;
     private final TagJpaRepository tagJpaRepository;
+    private final PostPhotoLifecycle postPhotoLifecycle;
 
     public LocalPersonalPostManagementService(
             PostJpaRepository postJpaRepository,
             AppUserJpaRepository appUserJpaRepository,
             PostEmotionJpaRepository postEmotionJpaRepository,
             MainEmotionJpaRepository mainEmotionJpaRepository,
-            TagJpaRepository tagJpaRepository
+            TagJpaRepository tagJpaRepository,
+            PostPhotoLifecycle postPhotoLifecycle
     ) {
         this.postJpaRepository = postJpaRepository;
         this.appUserJpaRepository = appUserJpaRepository;
         this.postEmotionJpaRepository = postEmotionJpaRepository;
         this.mainEmotionJpaRepository = mainEmotionJpaRepository;
         this.tagJpaRepository = tagJpaRepository;
+        this.postPhotoLifecycle = postPhotoLifecycle;
     }
 
     @Transactional
@@ -106,7 +113,9 @@ public class LocalPersonalPostManagementService {
                         )
                 );
         post.updateContent(content == null ? null : content.trim());
-        post.updatePhotoUrl(photoUrl == null || photoUrl.isBlank() ? null : photoUrl.trim());
+        if (photoUrl != null) {
+            post.updatePhotoUrl(photoUrl.isBlank() ? null : photoUrl.trim());
+        }
         post.removeAllTags();
         tags.stream()
                 .map(tag -> tag.replaceFirst("^#", "").trim())
@@ -131,6 +140,7 @@ public class LocalPersonalPostManagementService {
     @Transactional
     public void delete(Long userId, Long postId) {
         PostEntity post = findOwnedPost(userId, postId);
+        String storedFileName = extractStoredFileName(postId, post.getPhotoUrl());
         LocalDate recordDate = post.getCreatedAt().atZone(ZoneOffset.UTC).toLocalDate();
         mainEmotionJpaRepository.findByUserIdAndDate(post.getUser().getId(), recordDate)
                 .filter(mainEmotion -> mainEmotion.getPost().getId().equals(postId))
@@ -139,10 +149,50 @@ public class LocalPersonalPostManagementService {
         postEmotionJpaRepository.deleteAll(post.getEmotions());
         postEmotionJpaRepository.flush();
         postJpaRepository.delete(post);
+        postPhotoLifecycle.deleteAfterCommit(storedFileName);
+    }
+
+    @Transactional
+    public PersonalPostPhotoResult uploadPersonalPostPhoto(Long userId, Long postId, MultipartFile photo) {
+        PostEntity post = findOwnedPost(userId, postId);
+        String previousFileName = extractStoredFileName(postId, post.getPhotoUrl());
+        StoredPhoto storedPhoto = postPhotoLifecycle.replace(photo, previousFileName);
+        String photoUrl = photoUrl(postId, storedPhoto.getFileName());
+        post.updatePhotoUrl(photoUrl);
+        return new PersonalPostPhotoResult(photoUrl);
+    }
+
+    @Transactional
+    public void deletePersonalPostPhoto(Long userId, Long postId) {
+        PostEntity post = findOwnedPost(userId, postId);
+        String storedFileName = extractStoredFileName(postId, post.getPhotoUrl());
+        post.updatePhotoUrl(null);
+        postPhotoLifecycle.deleteAfterCommit(storedFileName);
+    }
+
+    @Transactional(readOnly = true)
+    public PostPhotoFile loadPersonalPostPhoto(Long userId, Long postId, String fileName) {
+        PostEntity post = findOwnedPost(userId, postId);
+        if (!photoUrl(postId, fileName).equals(post.getPhotoUrl())) {
+            throw new BusinessException(ErrorCode.POST_NOT_FOUND);
+        }
+        return postPhotoLifecycle.load(fileName);
     }
 
     private PostEntity findOwnedPost(Long userId, Long postId) {
         return postJpaRepository.findPersonalPostByIdAndUserId(postId, userId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.POST_NOT_FOUND));
+    }
+
+    private String photoUrl(Long postId, String fileName) {
+        return "/personal-feed/posts/" + postId + "/photo/" + fileName;
+    }
+
+    private String extractStoredFileName(Long postId, String photoUrl) {
+        if (photoUrl == null) {
+            return null;
+        }
+        String prefix = "/personal-feed/posts/" + postId + "/photo/";
+        return photoUrl.startsWith(prefix) ? photoUrl.substring(prefix.length()) : null;
     }
 }

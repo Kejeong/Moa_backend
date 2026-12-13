@@ -1,6 +1,7 @@
 package com.moa.backend.group.api;
 
 import com.moa.backend.common.api.ApiResponse;
+import com.moa.backend.common.storage.PostPhotoFile;
 import com.moa.backend.group.application.FriendPostReactionResult;
 import com.moa.backend.group.application.GroupFeedResult;
 import com.moa.backend.group.application.GroupListResult;
@@ -135,7 +136,7 @@ public class LocalGroupController {
             @PathVariable("groupId") Long groupId,
             @PathVariable("postId") Long postId,
             @PathVariable("fileName") String fileName) {
-        LocalFriendPostManagementService.FriendPostPhotoFile photo = localFriendPostManagementService.loadFriendPostPhoto(userId(jwt), groupId, postId, fileName);
+        PostPhotoFile photo = localFriendPostManagementService.loadFriendPostPhoto(userId(jwt), groupId, postId, fileName);
         return ResponseEntity.ok()
                 .contentType(photo.getContentType())
                 .body(photo.getResource());

@@ -48,3 +48,9 @@ moa:
     secret: ${MOA_JWT_SECRET:}
     issuer: moa
     access-token-seconds: 3600
+  photo-storage:
+    type: ${PHOTO_STORAGE_TYPE:disk}
+    supabase:
+      url: ${SUPABASE_URL:}
+      service-key: ${SUPABASE_SERVICE_KEY:}
+      bucket: ${SUPABASE_BUCKET:post-photos}
